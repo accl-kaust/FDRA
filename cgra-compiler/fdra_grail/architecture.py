@@ -240,23 +240,28 @@ class FabricComposer:
         n_out = int_value(attrs.get("num_output"), f"{where}.num_output", 1)
         n_op = int_value(attrs.get("num_operands"), f"{where}.num_operands", 1)
         max_delay = int_value(attrs.get("max_delay", 0), f"{where}.max_delay", 0)
-        resources = (
+        route_resources = (
             [pin(f"in{i}", self.m.width) for i in range(n_in)]
             + [pin(f"op{i}", self.m.width) for i in range(n_op)]
-            + [pin(f"out{i}", self.m.width) for i in range(n_out)]
             + [internal(f"mux{i}") for i in range(n_op)]
             + [internal(f"rdu{i}") for i in range(n_op)]
-            + [internal("rdu_budget", max(1, max_delay)), internal("alu"), internal("accumulator")]
+            + [internal("rdu_budget", max(1, max_delay))]
         )
-        templates, runtime = [], {}
+        exec_resources = (
+            [pin(f"op{i}", self.m.width) for i in range(n_op)]
+            + [pin(f"out{i}", self.m.width) for i in range(n_out)]
+            + [internal("alu"), internal("accumulator")]
+        )
+        route_templates, route_runtime = [], {}
+        exec_templates, exec_runtime = [], {}
         for external, (operand, mux, selection) in sorted(operands.items()):
             for delay in range(max_delay + 1):
                 name = f"route/op{operand}/in{external}/d{delay}"
-                templates.append(template(
+                route_templates.append(template(
                     name, "route", "ROUTE", [(f"in{external}", 0)],
                     [(f"op{operand}", delay)], self.delay_use(operand, delay),
                 ))
-                runtime[name] = RuntimeTemplate(frozenset(), "gpe_route", {
+                route_runtime[name] = RuntimeTemplate(frozenset(), "gpe_route", {
                     "mux": mux, "selection": selection, "rdu": rdu,
                     "operand": operand, "delay": delay,
                 })
@@ -276,11 +281,11 @@ class FabricComposer:
             pins = [f"op{i}" for i in range(count)]
             name = f"exec/{native_name}"
             sym = [pins] if operation["commutative"] and len(pins) > 1 else []
-            templates.append(template(
+            exec_templates.append(template(
                 name, "exec", CANONICAL_OP[native_name], [(p, 0) for p in pins],
                 [("out0", operation["latency"])], [use("alu")], sym=sym,
             ))
-            runtime[name] = RuntimeTemplate(frozenset(), "gpe_exec", {
+            exec_runtime[name] = RuntimeTemplate(frozenset(), "gpe_exec", {
                 "alu": alu, "opcode": operation["OPC"],
             })
             if constants:
@@ -293,17 +298,19 @@ class FabricComposer:
                         continue
                     bind = "constValue"
                     immediate = f"exec/{native_name}/imm{operand}"
-                    templates.append(template(
+                    exec_templates.append(template(
                         immediate, "exec", CANONICAL_OP[native_name],
                         [(p, 0) for p in pins], [("out0", operation["latency"])],
                         [use("alu")],
                         immediates=[{"input": f"op{operand}", "bind": bind}],
                     ))
-                    runtime[immediate] = RuntimeTemplate(frozenset((bind,)), "gpe_immediate", {
-                        "alu": alu, "opcode": operation["OPC"], "const": constants[0],
-                        "bind": bind, "mux": mux, "selection": constant_inputs[mux],
-                        "rdu": rdu, "operand": operand,
-                    })
+                    exec_runtime[immediate] = RuntimeTemplate(
+                        frozenset(), "gpe_immediate", {
+                            "alu": alu, "opcode": operation["OPC"], "const": constants[0],
+                            "bind": bind, "mux": mux, "selection": constant_inputs[mux],
+                            "rdu": rdu, "operand": operand,
+                        }, frozenset((bind,)),
+                    )
         if "ACC" in operations:
             operation = self.m.operations.get("ACC")
             if operation is None:
@@ -316,12 +323,12 @@ class FabricComposer:
                 for field in ("InitVal", "WI", "Latency", "Cycles", "Repeats", "SkipFirst")
             }
             binds = ("accInit", "accInterval", "accCycles", "accRepeats", "accSkipFirst")
-            templates.append(template(
+            exec_templates.append(template(
                 "exec/ACC", "exec", "ACC", [("op0", 0), ("out0", 0)],
                 [("out0", operation["latency"])], [use("alu"), use("accumulator")],
                 binds=parameter_binds(binds), attrs={"semantic": "fdra-accumulator"},
             ))
-            runtime["exec/ACC"] = RuntimeTemplate(frozenset(binds), "gpe_acc", {
+            exec_runtime["exec/ACC"] = RuntimeTemplate(frozenset(binds), "gpe_acc", {
                 "alu": alu, "opcode": operation["OPC"], "fields": fields,
             })
             if constants:
@@ -329,7 +336,7 @@ class FabricComposer:
                 if len(muxes) == 1:
                     mux = next(iter(muxes))
                     if mux in constant_inputs:
-                        templates.append(template(
+                        exec_templates.append(template(
                             "exec/ACC/imm0", "exec", "ACC",
                             [("op0", 0), ("out0", 0)],
                             [("out0", operation["latency"])],
@@ -338,18 +345,30 @@ class FabricComposer:
                             immediates=[{"input": "op0", "bind": "constValue"}],
                             attrs={"semantic": "fdra-accumulator"},
                         ))
-                        runtime["exec/ACC/imm0"] = RuntimeTemplate(
-                            frozenset((*binds, "constValue")), "gpe_acc_immediate", {
+                        exec_runtime["exec/ACC/imm0"] = RuntimeTemplate(
+                            frozenset(binds), "gpe_acc_immediate", {
                                 "alu": alu, "opcode": operation["OPC"], "fields": fields,
                                 "const": constants[0], "bind": "constValue",
                                 "mux": mux, "selection": constant_inputs[mux],
                                 "rdu": rdu, "operand": 0,
-                            },
+                            }, frozenset(("constValue",)),
                         )
-        type_id = f"fdra.GPE.m{module['id']}.d{max_delay}"
-        wire = {"resources": resources, "templates": templates,
-                "attrs": {"class": "GPE", "module_id": module["id"]}}
-        return type_id, wire, RuntimeInstance(node_id, runtime)
+        route_type = f"fdra.GPE.route.m{module['id']}.d{max_delay}"
+        exec_type = f"fdra.GPE.exec.m{module['id']}"
+        route_wire = {
+            "resources": route_resources,
+            "templates": route_templates,
+            "attrs": {"class": "GPE_ROUTE", "module_id": module["id"]},
+        }
+        exec_wire = {
+            "resources": exec_resources,
+            "templates": exec_templates,
+            "attrs": {"class": "GPE_EXEC", "module_id": module["id"]},
+        }
+        return (
+            (route_type, route_wire, RuntimeInstance(node_id, route_runtime)),
+            (exec_type, exec_wire, RuntimeInstance(node_id, exec_runtime)),
+        )
 
     def gib(self, node_id):
         _, module, attrs, types, links, _ = self.m.view(node_id)
@@ -413,50 +432,69 @@ class FabricComposer:
         n_out = int_value(attrs.get("num_output"), f"{where}.num_output", 1)
         n_op = int_value(attrs.get("num_operands"), f"{where}.num_operands", 1)
         max_delay = int_value(attrs.get("max_delay", 0), f"{where}.max_delay", 0)
-        resources = (
+        route_resources = (
             [pin(f"in{i}", self.m.width) for i in range(n_in)]
             + [pin(f"op{i}", self.m.width) for i in range(n_op)]
+            + [internal(f"mux{i}") for i in range(n_op)]
+            + [internal(f"rdu{i}") for i in range(n_op)]
+            + [internal("rdu_budget", max(1, max_delay))]
+        )
+        fabric_resources = (
+            [pin(f"op{i}", self.m.width) for i in range(n_op)]
             + [pin(f"out{i}", self.m.width) for i in range(n_out)]
             + [pin(f"bank_in{bank}", self.m.width) for bank in banks]
             + [pin(f"bank_out{bank}_op{operand}", self.m.width)
                for bank in banks for operand in range(n_op)]
-            + [internal(f"mux{i}") for i in range(n_op)]
-            + [internal(f"rdu{i}") for i in range(n_op)]
             + [internal(f"banklink{i}") for i in range(n_op)]
-            + [internal("bankout"), internal("rdu_budget", max(1, max_delay))]
+            + [internal("bankout")]
         )
-        templates, runtime = [], {}
+        route_templates, route_runtime = [], {}
+        fabric_templates, fabric_runtime = [], {}
         for external, (operand, mux, selection) in sorted(operands.items()):
             delays = range(max_delay + 1) if rdu is not None else range(1)
             for delay in delays:
                 name = f"route/op{operand}/in{external}/d{delay}"
-                templates.append(template(
+                route_templates.append(template(
                     name, "route", "ROUTE", [(f"in{external}", 0)],
                     [(f"op{operand}", delay)], self.delay_use(operand, delay),
                 ))
-                runtime[name] = RuntimeTemplate(frozenset(), "iob_operand_route", {
+                route_runtime[name] = RuntimeTemplate(frozenset(), "iob_operand_route", {
                     "mux": mux, "selection": selection, "rdu": rdu,
                     "operand": operand, "delay": delay,
                 })
         for bank in banks:
             name = f"route/bank{bank}/out0"
-            templates.append(template(
+            fabric_templates.append(template(
                 name, "route", "ROUTE", [(f"bank_in{bank}", 0)],
                 [("out0", 0)], [use("bankout")],
             ))
-            runtime[name] = RuntimeTemplate(frozenset(), "iob_bank_output", {})
+            fabric_runtime[name] = RuntimeTemplate(frozenset(), "iob_bank_output", {})
             for operand in range(n_op):
                 name = f"route/op{operand}/bank{bank}"
-                templates.append(template(
+                fabric_templates.append(template(
                     name, "route", "ROUTE", [(f"op{operand}", 0)],
                     [(f"bank_out{bank}_op{operand}", 0)], [use(f"banklink{operand}")],
                 ))
-                runtime[name] = RuntimeTemplate(frozenset(), "iob_bank_input", {})
-        type_id = f"fdra.IOB.i{node_id}"
-        wire = {"resources": resources, "templates": templates,
-                "attrs": {"class": "IOB", "module_id": module["id"],
-                          "iob_index": instance["iob_index"]}}
-        return type_id, wire, RuntimeInstance(node_id, runtime)
+                fabric_runtime[name] = RuntimeTemplate(frozenset(), "iob_bank_input", {})
+        route_type = f"fdra.IOB.route.m{module['id']}.d{max_delay}"
+        fabric_type = f"fdra.IOB.fabric.i{node_id}"
+        route_wire = {
+            "resources": route_resources,
+            "templates": route_templates,
+            "attrs": {"class": "IOB_ROUTE", "module_id": module["id"]},
+        }
+        fabric_wire = {
+            "resources": fabric_resources,
+            "templates": fabric_templates,
+            "attrs": {
+                "class": "IOB_FABRIC", "module_id": module["id"],
+                "iob_index": instance["iob_index"],
+            },
+        }
+        return (
+            (route_type, route_wire, RuntimeInstance(node_id, route_runtime)),
+            (fabric_type, fabric_wire, RuntimeInstance(node_id, fabric_runtime)),
+        )
 
     @staticmethod
     def memory_names(levels):
@@ -571,23 +609,77 @@ class FabricComposer:
             if instance["type"] == "IOB" and node_id not in iob_banks:
                 raise FabricError(f"IOB {node_id} has no scratchpad-bank declaration")
 
-        types, instances, runtime, nets = {}, [], {}, []
+        types, instances, runtime, nets = {}, [], {}, {}
         for node_id, instance in sorted(self.m.nodes.items()):
+            attributes = {
+                "node_id": node_id,
+                "module_id": instance["module_id"],
+                "x": instance.get("x", 0),
+                "y": instance.get("y", 0),
+            }
             if instance["type"] == "GPE":
-                type_id, wire, owner = self.gpe(node_id)
-            elif instance["type"] == "GIB":
-                type_id, wire, owner = self.gib(node_id)
-            else:
-                type_id, wire, owner = self.iob(node_id, iob_banks[node_id])
+                route, execute = self.gpe(node_id)
+                for suffix, surface, fabric_class in (
+                    ("route", route, "GPE_ROUTE"),
+                    ("exec", execute, "GPE_EXEC"),
+                ):
+                    type_id, wire, owner = surface
+                    if type_id in types and types[type_id] != wire:
+                        raise FabricError(
+                            f"type id {type_id} does not uniquely identify its structure"
+                        )
+                    types[type_id] = wire
+                    instance_id = f"adg.{node_id}.{suffix}"
+                    instances.append({
+                        "id": instance_id,
+                        "type": type_id,
+                        "attrs": dict(attributes, **{"class": fabric_class}),
+                    })
+                    runtime[instance_id] = owner
+                _, _, attrs, _, _, _ = self.m.view(node_id)
+                for operand in range(attrs["num_operands"]):
+                    pins = sorted((
+                        f"adg.{node_id}.route.op{operand}",
+                        f"adg.{node_id}.exec.op{operand}",
+                    ))
+                    nets.setdefault(tuple(pins), {"w": self.m.width, "pins": pins})
+                continue
+            if instance["type"] == "IOB":
+                route, fabric = self.iob(node_id, iob_banks[node_id])
+                for suffix, surface, fabric_class in (
+                    ("route", route, "IOB_ROUTE"),
+                    ("fabric", fabric, "IOB_FABRIC"),
+                ):
+                    type_id, wire, owner = surface
+                    if type_id in types and types[type_id] != wire:
+                        raise FabricError(
+                            f"type id {type_id} does not uniquely identify its structure"
+                        )
+                    types[type_id] = wire
+                    instance_id = f"adg.{node_id}.{suffix}"
+                    instances.append({
+                        "id": instance_id,
+                        "type": type_id,
+                        "attrs": dict(attributes, **{"class": fabric_class}),
+                    })
+                    runtime[instance_id] = owner
+                _, _, attrs, _, _, _ = self.m.view(node_id)
+                for operand in range(attrs["num_operands"]):
+                    pins = sorted((
+                        f"adg.{node_id}.route.op{operand}",
+                        f"adg.{node_id}.fabric.op{operand}",
+                    ))
+                    nets.setdefault(tuple(pins), {"w": self.m.width, "pins": pins})
+                continue
+            type_id, wire, owner = self.gib(node_id)
             if type_id in types and types[type_id] != wire:
                 raise FabricError(f"type id {type_id} does not uniquely identify its structure")
             types[type_id] = wire
             instance_id = f"adg.{node_id}"
             instances.append({
-                "id": instance_id, "type": type_id,
-                "attrs": {"class": instance["type"], "node_id": node_id,
-                          "module_id": instance["module_id"],
-                          "x": instance.get("x", 0), "y": instance.get("y", 0)},
+                "id": instance_id,
+                "type": type_id,
+                "attrs": dict(attributes, **{"class": instance["type"]}),
             })
             runtime[instance_id] = owner
         top_nets = {}
@@ -596,9 +688,21 @@ class FabricComposer:
                 raise FabricError(f"top-level connection names unknown ADG node {src}->{dst}")
             if self.m.nodes[src]["type"] != src_type or self.m.nodes[dst]["type"] != dst_type:
                 raise FabricError(f"top-level connection {src}->{dst} type mismatch")
-            source_pin = f"adg.{src}.out{src_port}"
-            top_nets.setdefault(source_pin, [source_pin]).append(f"adg.{dst}.in{dst_port}")
-        nets.extend({"w": self.m.width, "pins": pins} for pins in top_nets.values())
+            if src_type == "GPE":
+                source_surface = f"adg.{src}.exec"
+            elif src_type == "IOB":
+                source_surface = f"adg.{src}.fabric"
+            else:
+                source_surface = f"adg.{src}"
+            target_surface = (
+                f"adg.{dst}.route" if dst_type in ("GPE", "IOB") else f"adg.{dst}"
+            )
+            source_pin = f"{source_surface}.out{src_port}"
+            top_nets.setdefault(source_pin, [source_pin]).append(
+                f"{target_surface}.in{dst_port}"
+            )
+        for pins in top_nets.values():
+            nets.setdefault(tuple(pins), {"w": self.m.width, "pins": pins})
         for bank, type_id, wire, owner, iobs in self.banks(iob_banks):
             if type_id in types and types[type_id] != wire:
                 raise FabricError(f"bank type id {type_id} is not structural")
@@ -608,14 +712,16 @@ class FabricComposer:
                               "attrs": {"class": "SPAD_BANK", "bank": bank}})
             runtime[instance_id] = owner
             for iob in iobs:
-                nets.append({"w": self.m.width,
-                             "pins": [f"{instance_id}.to_iob{iob}", f"adg.{iob}.bank_in{bank}"]})
+                pins = [
+                    f"{instance_id}.to_iob{iob}", f"adg.{iob}.fabric.bank_in{bank}",
+                ]
+                nets.setdefault(tuple(pins), {"w": self.m.width, "pins": pins})
                 _, _, attrs, _, _, _ = self.m.view(iob)
                 for operand in range(attrs["num_operands"]):
-                    nets.append({
-                        "w": self.m.width,
-                        "pins": [f"adg.{iob}.bank_out{bank}_op{operand}",
-                                 f"{instance_id}.from_iob{iob}_op{operand}"],
-                    })
+                    pins = [
+                        f"adg.{iob}.fabric.bank_out{bank}_op{operand}",
+                        f"{instance_id}.from_iob{iob}_op{operand}",
+                    ]
+                    nets.setdefault(tuple(pins), {"w": self.m.width, "pins": pins})
         return dict(sorted(types.items())), sorted(instances, key=lambda item: item["id"]), \
-            sorted(nets, key=lambda item: tuple(item["pins"])), runtime
+            sorted(nets.values(), key=lambda item: tuple(item["pins"])), runtime

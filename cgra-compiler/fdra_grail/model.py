@@ -120,6 +120,7 @@ class RuntimeTemplate:
     expected_binds: frozenset
     kind: str
     native: Mapping[str, Any]
+    optional_binds: frozenset = frozenset()
 
 
 @dataclass(frozen=True)

@@ -191,7 +191,10 @@ def test_arithmetic_routes_lower_to_native_operation_mux_and_rdu_fields(tmp_path
     assert fabric["schema"] == "cgra-fabric/1"
     assert fabric["meta"]["context_count"] == 1
     assert fabric["meta"]["fingerprint"] == design.fingerprint
-    assert {item["id"] for item in fabric["instances"]} >= {"adg.10", "adg.20", "spad.bank0"}
+    assert {item["id"] for item in fabric["instances"]} >= {
+        "adg.10.route", "adg.10.exec", "adg.20.route", "adg.20.fabric",
+        "spad.bank0",
+    }
     acc_template = next(
         item
         for fabric_type in fabric["types"].values()
@@ -213,11 +216,20 @@ def test_arithmetic_routes_lower_to_native_operation_mux_and_rdu_fields(tmp_path
     assert literal_template["immediates"] == [
         {"input": "op1", "bind": "constValue"},
     ]
+    assert {
+        tuple(net["pins"])
+        for net in fabric["nets"]
+        if set(net["pins"]) == {"adg.10.route.op0", "adg.10.exec.op0"}
+    } == {("adg.10.exec.op0", "adg.10.route.op0")}
+    assert any(
+        set(net["pins"]) == {"adg.20.route.op0", "adg.20.fabric.op0"}
+        for net in fabric["nets"]
+    )
 
     package = _mapping(design, [
-        {"instance": "adg.10", "template": "route/op0/in0/d2", "time": 0},
-        {"instance": "adg.10", "template": "route/op1/in2/d0", "time": 2},
-        {"instance": "adg.10", "template": "exec/ADD", "time": 2},
+        {"instance": "adg.10.route", "template": "route/op0/in0/d2", "time": 0},
+        {"instance": "adg.10.route", "template": "route/op1/in2/d0", "time": 2},
+        {"instance": "adg.10.exec", "template": "exec/ADD", "time": 2},
     ])
     program = design.lower_mapping(package)
 
@@ -229,12 +241,23 @@ def test_arithmetic_routes_lower_to_native_operation_mux_and_rdu_fields(tmp_path
     assert program.host_calls == ()
 
     immediate = design.lower_mapping(_mapping(design, [{
-        "instance": "adg.10", "template": "exec/ADD/imm1", "time": 0,
+        "instance": "adg.10.exec", "template": "exec/ADD/imm1", "time": 0,
         "binds": {"constValue": "-3"},
     }]))
     assert _claim_tuples(immediate) == {
         (10, 1, None, -3), (10, 2, None, 1),
         (10, 4, 1, 0), (10, 6, None, 2),
+    }
+
+    routed_immediate = design.lower_mapping(_mapping(design, [
+        {"instance": "adg.10.route", "template": "route/op0/in0/d0", "time": 0},
+        {"instance": "adg.10.route", "template": "route/op1/in2/d0", "time": 0},
+        {"instance": "adg.10.exec", "template": "exec/ADD/imm0", "time": 0},
+    ]))
+    assert _claim_tuples(routed_immediate) == {
+        (10, 5, None, 0), (10, 4, 0, 0),
+        (10, 6, None, 0), (10, 4, 1, 0),
+        (10, 2, None, 1),
     }
 
 
@@ -251,7 +274,7 @@ def test_accumulator_literal_uses_native_const_path_without_aliasing_acc_init(tm
     assert acc_immediate["immediates"] == [{"input": "op0", "bind": "constValue"}]
     assert all(bind["name"] != "constValue" for bind in acc_immediate["binds"])
     program = design.lower_mapping(_mapping(design, [{
-        "instance": "adg.10", "template": "exec/ACC/imm0", "time": 5,
+        "instance": "adg.10.exec", "template": "exec/ACC/imm0", "time": 5,
         "binds": {
             "constValue": "-1", "accInit": "15", "accInterval": "6",
             "accCycles": "16", "accRepeats": "4", "accSkipFirst": "1",
@@ -268,12 +291,14 @@ def test_accumulator_literal_uses_native_const_path_without_aliasing_acc_init(tm
 def test_live_instance20_uses_instance_delay_limit_with_module_layout(tmp_path):
     design = _real_design()
     fabric = design.fabric_document()
-    instance = next(item for item in fabric["instances"] if item["id"] == "adg.20")
+    instance = next(
+        item for item in fabric["instances"] if item["id"] == "adg.20.route"
+    )
     templates = fabric["types"][instance["type"]]["templates"]
     assert any(item["id"] == "route/op0/in0/d4" for item in templates)
     assert not any(item["id"].endswith("/d5") for item in templates)
     program = design.lower_mapping(_mapping(design, [{
-        "instance": "adg.20", "template": "route/op0/in0/d4", "time": 0,
+        "instance": "adg.20.route", "template": "route/op0/in0/d4", "time": 0,
     }]))
     assert _claim_tuples(program) == {
         (20, 4, 0, 4), (20, 5, None, 1),
@@ -461,7 +486,7 @@ def test_native_packets_match_source_start_offsets_independent_of_pattern_order(
 def test_accumulator_binds_lower_without_reconstructing_the_dfg(tmp_path):
     design = _write_design(tmp_path)
     package = _mapping(design, [{
-        "instance": "adg.10", "template": "exec/ACC", "time": 5,
+        "instance": "adg.10.exec", "template": "exec/ACC", "time": 5,
         "binds": {
             "accInit": "15", "accInterval": "6", "accCycles": "16",
             "accRepeats": "4", "accSkipFirst": "1",
@@ -476,7 +501,7 @@ def test_accumulator_binds_lower_without_reconstructing_the_dfg(tmp_path):
     }
 
     fir = design.lower_mapping(_mapping(design, [{
-        "instance": "adg.10", "template": "exec/ACC", "time": 0,
+        "instance": "adg.10.exec", "template": "exec/ACC", "time": 0,
         "binds": {
             "accInit": "0", "accInterval": "1", "accCycles": "2",
             "accRepeats": "1017", "accSkipFirst": "0",
@@ -492,7 +517,7 @@ def test_accumulator_binds_lower_without_reconstructing_the_dfg(tmp_path):
 def test_mapping_reader_rejects_malformed_packages_fingerprints_and_missing_binds(tmp_path):
     design = _write_design(tmp_path)
     valid = _mapping(design, [{
-        "instance": "adg.10", "template": "exec/ACC", "time": 0,
+        "instance": "adg.10.exec", "template": "exec/ACC", "time": 0,
         "binds": {"accInit": "0", "accInterval": "1", "accCycles": "4",
                   "accRepeats": "1", "accSkipFirst": "0"},
     }])
@@ -521,9 +546,9 @@ def test_mapping_reader_rejects_malformed_packages_fingerprints_and_missing_bind
 def test_native_field_conflicts_fail_before_packet_encoding(tmp_path):
     design = _write_design(tmp_path)
     package = _mapping(design, [
-        {"instance": "adg.10", "template": "route/op0/in0/d1", "time": 0},
-        {"instance": "adg.10", "template": "route/op0/in1/d2", "time": 0},
-        {"instance": "adg.10", "template": "exec/ADD", "time": 2},
+        {"instance": "adg.10.route", "template": "route/op0/in0/d1", "time": 0},
+        {"instance": "adg.10.route", "template": "route/op0/in1/d2", "time": 0},
+        {"instance": "adg.10.exec", "template": "exec/ADD", "time": 2},
     ])
     with pytest.raises(FabricError, match="conflicting native field"):
         design.lower_mapping(package)

@@ -40,10 +40,14 @@ strictly consumes `cgra-mapping/1`. Stable IDs name native ADG instances and
 native choices; configuration addresses and bit ranges never enter the fabric
 document.
 
-FDRA has one static configuration context. GPE operand routes declare mux and
-RDU-delay choices, GIB routes declare mux choices, and memory operations claim
-one of the IOB-accessible scratchpad banks. Accumulator and affine parameters
-are explicit `node_parameter` binds:
+FDRA has one static configuration context. Each native GPE is represented by a
+route surface and an execution surface joined by explicit local operand nets;
+each IOB similarly separates its input mux/RDU surface from its bank-facing
+surface. The surfaces retain stable target-issued IDs but lower to one native
+ADG-instance configuration owner, so incompatible mux, delay, ALU, accumulator,
+and constant claims collide before packing. GIB routes declare mux choices, and
+memory operations claim one of the IOB-accessible scratchpad banks. Accumulator
+and affine parameters are explicit `node_parameter` binds:
 
 - memory: `memoryId`, `memorySizeBytes`, `memoryOffsetBytes`,
   `memoryStartOffsetBytes`, `strideNBytes`, `tripN`;

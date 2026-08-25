@@ -89,10 +89,14 @@ class FDRADesign:
                 raise FabricError(
                     f"instance {decision.instance} has no template {decision.template}"
                 )
-            if set(decision.binds) != set(target.expected_binds):
+            supplied_binds = set(decision.binds)
+            required_binds = set(target.expected_binds)
+            allowed_binds = required_binds | set(target.optional_binds)
+            if not required_binds <= supplied_binds <= allowed_binds:
                 raise FabricError(
                     f"{decision.instance}.{decision.template} requires binds "
-                    f"{sorted(target.expected_binds)}, got {sorted(decision.binds)}"
+                    f"{sorted(required_binds)} and permits {sorted(target.optional_binds)}, "
+                    f"got {sorted(supplied_binds)}"
                 )
             native = target.native
             node_id = owner.node_id
@@ -103,13 +107,15 @@ class FDRADesign:
                 claims.add(node_id, native["alu"], native["opcode"])
             elif target.kind == "gpe_immediate":
                 claims.add(node_id, native["alu"], native["opcode"])
-                claims.add(node_id, native["mux"], native["selection"])
-                claims.add(node_id, native["rdu"], 0, native["operand"])
-                claims.add(node_id, native["const"], decision.binds[native["bind"]])
+                if native["bind"] in decision.binds:
+                    claims.add(node_id, native["mux"], native["selection"])
+                    claims.add(node_id, native["rdu"], 0, native["operand"])
+                    claims.add(node_id, native["const"], decision.binds[native["bind"]])
             elif target.kind == "gpe_acc_immediate":
-                claims.add(node_id, native["mux"], native["selection"])
-                claims.add(node_id, native["rdu"], 0, native["operand"])
-                claims.add(node_id, native["const"], decision.binds[native["bind"]])
+                if native["bind"] in decision.binds:
+                    claims.add(node_id, native["mux"], native["selection"])
+                    claims.add(node_id, native["rdu"], 0, native["operand"])
+                    claims.add(node_id, native["const"], decision.binds[native["bind"]])
                 self._lower_accumulator(package, decision, owner, target, claims)
             elif target.kind == "gpe_acc":
                 self._lower_accumulator(package, decision, owner, target, claims)
