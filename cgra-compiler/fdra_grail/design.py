@@ -106,6 +106,11 @@ class FDRADesign:
                 claims.add(node_id, native["mux"], native["selection"])
                 claims.add(node_id, native["rdu"], 0, native["operand"])
                 claims.add(node_id, native["const"], decision.binds[native["bind"]])
+            elif target.kind == "gpe_acc_immediate":
+                claims.add(node_id, native["mux"], native["selection"])
+                claims.add(node_id, native["rdu"], 0, native["operand"])
+                claims.add(node_id, native["const"], decision.binds[native["bind"]])
+                self._lower_accumulator(package, decision, owner, target, claims)
             elif target.kind == "gpe_acc":
                 self._lower_accumulator(package, decision, owner, target, claims)
             elif target.kind == "gib_route":

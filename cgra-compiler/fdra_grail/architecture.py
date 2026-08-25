@@ -324,6 +324,28 @@ class FabricComposer:
             runtime["exec/ACC"] = RuntimeTemplate(frozenset(binds), "gpe_acc", {
                 "alu": alu, "opcode": operation["OPC"], "fields": fields,
             })
+            if constants:
+                muxes = {mux for operand, mux, _ in operands.values() if operand == 0}
+                if len(muxes) == 1:
+                    mux = next(iter(muxes))
+                    if mux in constant_inputs:
+                        templates.append(template(
+                            "exec/ACC/imm0", "exec", "ACC",
+                            [("op0", 0), ("out0", 0)],
+                            [("out0", operation["latency"])],
+                            [use("alu"), use("accumulator")],
+                            binds=parameter_binds(binds),
+                            immediates=[{"input": "op0", "bind": "constValue"}],
+                            attrs={"semantic": "fdra-accumulator"},
+                        ))
+                        runtime["exec/ACC/imm0"] = RuntimeTemplate(
+                            frozenset((*binds, "constValue")), "gpe_acc_immediate", {
+                                "alu": alu, "opcode": operation["OPC"], "fields": fields,
+                                "const": constants[0], "bind": "constValue",
+                                "mux": mux, "selection": constant_inputs[mux],
+                                "rdu": rdu, "operand": 0,
+                            },
+                        )
         type_id = f"fdra.GPE.m{module['id']}.d{max_delay}"
         wire = {"resources": resources, "templates": templates,
                 "attrs": {"class": "GPE", "module_id": module["id"]}}
@@ -347,10 +369,10 @@ class FabricComposer:
         for src, src_type, src_port, dst, dst_type, dst_port in links:
             if dst != 0 or dst_type != "This":
                 continue
-            delay = int(registered[dst_port])
             if src == 0 and src_type == "This":
-                routes.append((src_port, dst_port, delay, None, None))
+                routes.append((src_port, dst_port, 0, None, None))
             elif types.get(src) == "Muxn":
+                delay = int(registered[dst_port])
                 for upstream, upstream_type, upstream_port, mux, _, selection in links:
                     if mux == src and upstream == 0 and upstream_type == "This":
                         routes.append((upstream_port, dst_port, delay, src, selection))

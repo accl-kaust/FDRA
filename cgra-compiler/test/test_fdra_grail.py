@@ -160,6 +160,11 @@ def _write_design(tmp_path):
     return FDRADesign(adg_path, operations_path)
 
 
+def _real_design():
+    root = Path(__file__).parents[2]
+    resources = root / "cgra-mg" / "src" / "main" / "resources"
+    return FDRADesign(resources / "cgra_adg.json", resources / "operations.json")
+
 def _mapping(design, decisions, io=()):
     committed = []
     for index, decision in enumerate(decisions):
@@ -232,6 +237,79 @@ def test_arithmetic_routes_lower_to_native_operation_mux_and_rdu_fields(tmp_path
         (10, 4, 1, 0), (10, 6, None, 2),
     }
 
+
+
+def test_accumulator_literal_uses_native_const_path_without_aliasing_acc_init(tmp_path):
+    design = _write_design(tmp_path)
+    acc_immediate = next(
+        item
+        for fabric_type in design.fabric_document()["types"].values()
+        for item in fabric_type["templates"]
+        if item["id"] == "exec/ACC/imm0"
+    )
+    assert acc_immediate["op"] == "ACC"
+    assert acc_immediate["immediates"] == [{"input": "op0", "bind": "constValue"}]
+    assert all(bind["name"] != "constValue" for bind in acc_immediate["binds"])
+    program = design.lower_mapping(_mapping(design, [{
+        "instance": "adg.10", "template": "exec/ACC/imm0", "time": 5,
+        "binds": {
+            "constValue": "-1", "accInit": "15", "accInterval": "6",
+            "accCycles": "16", "accRepeats": "4", "accSkipFirst": "1",
+        },
+    }]))
+    assert _claim_tuples(program) == {
+        (10, 1, None, -1), (10, 2, None, 13), (10, 4, 0, 0),
+        (10, 5, None, 2), (10, 7, None, 15), (10, 8, None, 6),
+        (10, 9, None, 5), (10, 10, None, 16), (10, 11, None, 4),
+        (10, 12, None, 1),
+    }
+
+
+def test_live_instance20_uses_instance_delay_limit_with_module_layout(tmp_path):
+    design = _real_design()
+    fabric = design.fabric_document()
+    instance = next(item for item in fabric["instances"] if item["id"] == "adg.20")
+    templates = fabric["types"][instance["type"]]["templates"]
+    assert any(item["id"] == "route/op0/in0/d4" for item in templates)
+    assert not any(item["id"].endswith("/d5") for item in templates)
+    program = design.lower_mapping(_mapping(design, [{
+        "instance": "adg.20", "template": "route/op0/in0/d4", "time": 0,
+    }]))
+    assert _claim_tuples(program) == {
+        (20, 4, 0, 4), (20, 5, None, 1),
+    }
+    request_path = tmp_path / "instance20-fields.json"
+    output_path = tmp_path / "instance20-program.json"
+    request_path.write_text(json.dumps(program.native_request()), encoding="utf-8")
+    packer = Path(__file__).parents[1] / "build" / "fdra-native-packer"
+    result = subprocess.run(
+        [str(packer), str(design.adg_path), str(request_path), str(output_path)],
+        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    assert result.returncode == 0, result.stderr
+    native = json.loads(output_path.read_text(encoding="utf-8"))
+    packet = next(item for item in native["packets"] if item["address"] == 81)
+    assert packet["data"] == [0x1040]
+
+
+def test_live_direct_registered_gib_passthroughs_remain_combinational():
+    design = _real_design()
+    fabric = design.fabric_document()
+
+    def route(instance_id, template_id):
+        instance = next(item for item in fabric["instances"] if item["id"] == instance_id)
+        return next(
+            item for item in fabric["types"][instance["type"]]["templates"]
+            if item["id"] == template_id
+        )
+
+    assert route("adg.64", "route/in0/out1")["outs"] == [["out1", 0]]
+    assert route("adg.72", "route/in1/out0")["outs"] == [["out0", 0]]
+    program = design.lower_mapping(_mapping(design, [
+        {"instance": "adg.64", "template": "route/in0/out1", "time": 0},
+        {"instance": "adg.72", "template": "route/in1/out0", "time": 0},
+    ]))
+    assert program.claims == ()
 
 def test_affine_load_preserves_words_trips_direction_sharing_and_host_transfer(tmp_path):
     design = _write_design(tmp_path)
