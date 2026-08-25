@@ -297,7 +297,7 @@ class FabricComposer:
                         immediate, "exec", CANONICAL_OP[native_name],
                         [(p, 0) for p in pins], [("out0", operation["latency"])],
                         [use("alu")],
-                        binds=[{"name": bind, "source": "node_literal"}],
+                        immediates=[{"input": f"op{operand}", "bind": bind}],
                     ))
                     runtime[immediate] = RuntimeTemplate(frozenset((bind,)), "gpe_immediate", {
                         "alu": alu, "opcode": operation["OPC"], "const": constants[0],
@@ -317,7 +317,7 @@ class FabricComposer:
             }
             binds = ("accInit", "accInterval", "accCycles", "accRepeats", "accSkipFirst")
             templates.append(template(
-                "exec/ACC", "exec", "ADD", [("op0", 0), ("out0", 0)],
+                "exec/ACC", "exec", "ACC", [("op0", 0), ("out0", 0)],
                 [("out0", operation["latency"])], [use("alu"), use("accumulator")],
                 binds=parameter_binds(binds), attrs={"semantic": "fdra-accumulator"},
             ))
@@ -472,7 +472,6 @@ class FabricComposer:
                     name: int_value(value, f"IOB {iob}.io_controller_cfg_id.{name}", 0)
                     for name, value in cfg_source.items()
                 }
-                binds = self.memory_names(levels)
                 mode = int_value(attrs.get("iob_mode"), f"IOB {iob}.iob_mode", 0)
                 mode_name = string_value(modes.get(str(mode)), f"ADG.iob_mode_names.{mode}")
                 if mode_name == "FIFO_MODE":
@@ -492,22 +491,36 @@ class FabricComposer:
                     count = operation["numOperands"]
                     if count > n_op:
                         raise FabricError(f"IOB {iob} lacks operands for {operation_name}")
-                    name = f"exec/{operation_name}/iob{iob}"
                     ins = [(f"from_iob{iob}_op{operand}", 0) for operand in range(count)]
                     outs = [] if operation["numRes"] == 0 else [
                         (f"to_iob{iob}", operation["latency"])
                     ]
-                    templates.append(template(
-                        name, "exec", CANONICAL_OP[operation_name], ins, outs, [use("bank")],
-                        binds=parameter_binds(binds),
-                        attrs={"semantic": "fdra-affine-memory", "iob": iob},
-                    ))
-                    runtime[name] = RuntimeTemplate(frozenset(binds), "memory", {
-                        "operation": operation_name, "iob": iob,
-                        "iob_index": instance["iob_index"], "bank": bank,
-                        "banks": tuple(iob_banks[iob]), "levels": levels,
-                        "cfg": cfg,
-                    })
+                    for depth in range(1, levels + 1):
+                        names = self.memory_names(depth)
+                        binds = [
+                            {
+                                "name": "affineDepth", "source": "node_parameter",
+                                "parameter": f"affineDepth{depth}",
+                            },
+                            *parameter_binds(names),
+                        ]
+                        name = f"exec/{operation_name}/iob{iob}/d{depth}"
+                        templates.append(template(
+                            name, "exec", CANONICAL_OP[operation_name], ins, outs, [use("bank")],
+                            binds=binds,
+                            attrs={
+                                "semantic": "fdra-affine-memory",
+                                "iob": iob, "active_depth": depth,
+                            },
+                        ))
+                        runtime[name] = RuntimeTemplate(
+                            frozenset(("affineDepth", *names)), "memory", {
+                                "operation": operation_name, "iob": iob,
+                                "iob_index": instance["iob_index"], "bank": bank,
+                                "banks": tuple(iob_banks[iob]), "active_levels": depth,
+                                "max_levels": levels, "cfg": cfg,
+                            },
+                        )
             type_id = "fdra.SPADBank." + ".".join(str(iob) for iob in iobs)
             result.append((
                 bank, type_id,

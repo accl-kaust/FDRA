@@ -196,16 +196,18 @@ def test_arithmetic_routes_lower_to_native_operation_mux_and_rdu_fields(tmp_path
     assert acc_template["binds"][0] == {
         "name": "accInit", "source": "node_parameter", "parameter": "accInit",
     }
+    assert acc_template["op"] == "ACC"
+    assert ["out0", 0] in acc_template["ins"]
     literal_template = next(
         item
         for fabric_type in fabric["types"].values()
         for item in fabric_type["templates"]
         if item["id"] == "exec/ADD/imm1"
     )
-    assert literal_template["binds"] == [
-        {"name": "constValue", "source": "node_literal"},
+    assert "binds" not in literal_template
+    assert literal_template["immediates"] == [
+        {"input": "op1", "bind": "constValue"},
     ]
-    assert "immediates" not in literal_template
 
     package = _mapping(design, [
         {"instance": "adg.10", "template": "route/op0/in0/d2", "time": 0},
@@ -237,7 +239,7 @@ def test_affine_load_preserves_words_trips_direction_sharing_and_host_transfer(t
         item
         for fabric_type in design.fabric_document()["types"].values()
         for item in fabric_type["templates"]
-        if item["id"] == "exec/LOAD/iob20"
+        if item["id"] == "exec/LOAD/iob20/d3"
     )
     assert next(
         bind for bind in memory_template["binds"]
@@ -246,9 +248,23 @@ def test_affine_load_preserves_words_trips_direction_sharing_and_host_transfer(t
         "name": "memoryStartOffsetBytes", "source": "node_parameter",
         "parameter": "memoryStartOffsetBytes",
     }
+    depth_one = next(
+        item
+        for fabric_type in design.fabric_document()["types"].values()
+        for item in fabric_type["templates"]
+        if item["id"] == "exec/LOAD/iob20/d1"
+    )
+    assert depth_one["binds"][0] == {
+        "name": "affineDepth", "source": "node_parameter", "parameter": "affineDepth1",
+    }
+    assert [bind["name"] for bind in depth_one["binds"][1:]] == [
+        "memoryId", "memorySizeBytes", "memoryOffsetBytes", "memoryStartOffsetBytes",
+        "stride0Bytes", "trip0",
+    ]
     decision = {
-        "instance": "spad.bank0", "template": "exec/LOAD/iob20", "time": 6,
+        "instance": "spad.bank0", "template": "exec/LOAD/iob20/d3", "time": 6,
         "binds": {
+            "affineDepth": "1",
             "memoryId": "0", "memorySizeBytes": "64", "memoryOffsetBytes": "12",
             "memoryStartOffsetBytes": "8",
             "stride0Bytes": "16", "trip0": "4",
@@ -277,16 +293,49 @@ def test_affine_load_preserves_words_trips_direction_sharing_and_host_transfer(t
     with pytest.raises(FabricError, match="reuses FDRA bank 0 or IOB 20"):
         design.lower_mapping(reused, deployment=deployment)
 
+    bad_depth = copy.deepcopy(decision)
+    bad_depth["binds"]["affineDepth"] = "2"
+    with pytest.raises(FabricError, match="affineDepth marker must be 1"):
+        design.lower_mapping(_mapping(design, [bad_depth]), deployment=deployment)
+
+@pytest.mark.parametrize(
+    "benchmark,depth", [("fft", 1), ("conv2d_3x3", 2), ("fir", 2)],
+)
+def test_bundled_affine_shapes_select_only_their_exact_depth(tmp_path, benchmark, depth):
+    source = (
+        Path(__file__).parents[2] / "benchmarks" / "test4" / benchmark / "affine.json"
+    )
+    document = json.loads(source.read_text(encoding="utf-8"))
+    shapes = {
+        len(node["pattern"].split(",")) // 2
+        for node in document["objects"]
+        if "pattern" in node
+    }
+    assert shapes == {depth}
+    design = _write_design(tmp_path)
+    memory_template = next(
+        item
+        for fabric_type in design.fabric_document()["types"].values()
+        for item in fabric_type["templates"]
+        if item["id"] == f"exec/LOAD/iob20/d{depth}"
+    )
+    depth_bind = next(bind for bind in memory_template["binds"] if bind["name"] == "affineDepth")
+    assert depth_bind["parameter"] == f"affineDepth{depth}"
+
+
 @pytest.mark.parametrize(
     "offset,start,strides,trips,expected_words",
     [
-        (0, 28, (-16, 20, 0), (2, 1017, 0), 7),
+        (0, 0, (4,), (1024,), 0),
+        (0, 28, (-16, 20), (2, 1017), 7),
         (0, 0, (512, -3580, -3708), (8, 32, 32), 0),
-        (16, 12, (0, 4, 0), (2, 1017, 0), 3),
-        (0, 4, (4, 12, 0), (30, 30, 0), 1),
-        (0, 4, (12, 4, 0), (30, 30, 0), 1),
-        (0, 128, (4, 12, 0), (30, 30, 0), 32),
+        (16, 12, (0, 4), (2, 1017), 3),
+        (0, 4, (4, 12), (30, 30), 1),
+        (0, 4, (12, 4), (30, 30), 1),
+        (0, 128, (4, 12), (30, 30), 32),
     ],
+    ids=["fft-d1", "fir-negative-d2", "gemm-mixed-d3", "fir-output-d2",
+         "ordered-d2", "reordered-d2", "conv2d-d2"],
 )
 def test_native_packets_match_source_start_offsets_independent_of_pattern_order(
     tmp_path, offset, start, strides, trips, expected_words,
@@ -295,22 +344,27 @@ def test_native_packets_match_source_start_offsets_independent_of_pattern_order(
     binds = {
         "memoryId": "0", "memorySizeBytes": "4096",
         "memoryOffsetBytes": str(offset), "memoryStartOffsetBytes": str(start),
+        "affineDepth": "1",
     }
     for level, (stride, trip) in enumerate(zip(strides, trips)):
         binds[f"stride{level}Bytes"] = str(stride)
         binds[f"trip{level}"] = str(trip)
     package = _mapping(design, [{
-        "instance": "spad.bank0", "template": "exec/LOAD/iob20", "time": 0,
+        "instance": "spad.bank0",
+        "template": f"exec/LOAD/iob20/d{len(strides)}", "time": 0,
         "binds": binds,
     }])
+    program = design.lower_mapping(package, deployment=Deployment({0: "buffer"}))
+    claim_values = {
+        (claim.config_id, claim.lane): claim.value for claim in program.claims
+    }
+    for level in range(len(strides), 3):
+        assert claim_values[((6, 8, 10)[level], None)] == 0
+        assert claim_values[((7, 9, 11)[level], None)] == 0
     request_path = tmp_path / "native-fields.json"
     output_path = tmp_path / "native-program.json"
     request_path.write_text(
-        json.dumps(
-            design.lower_mapping(
-                package, deployment=Deployment({0: "buffer"}),
-            ).native_request()
-        ),
+        json.dumps(program.native_request()),
         encoding="utf-8",
     )
     packer = Path(__file__).parents[1] / "build" / "fdra-native-packer"
@@ -331,16 +385,29 @@ def test_accumulator_binds_lower_without_reconstructing_the_dfg(tmp_path):
     package = _mapping(design, [{
         "instance": "adg.10", "template": "exec/ACC", "time": 5,
         "binds": {
-            "accInit": "-7", "accInterval": "3", "accCycles": "11",
-            "accRepeats": "2", "accSkipFirst": "1",
+            "accInit": "15", "accInterval": "6", "accCycles": "16",
+            "accRepeats": "4", "accSkipFirst": "1",
         },
     }])
     program = design.lower_mapping(package)
 
     assert _claim_tuples(program) == {
-        (10, 2, None, 13), (10, 7, None, -7), (10, 8, None, 3),
-        (10, 9, None, 5), (10, 10, None, 11), (10, 11, None, 2),
+        (10, 2, None, 13), (10, 7, None, 15), (10, 8, None, 6),
+        (10, 9, None, 5), (10, 10, None, 16), (10, 11, None, 4),
         (10, 12, None, 1),
+    }
+
+    fir = design.lower_mapping(_mapping(design, [{
+        "instance": "adg.10", "template": "exec/ACC", "time": 0,
+        "binds": {
+            "accInit": "0", "accInterval": "1", "accCycles": "2",
+            "accRepeats": "1017", "accSkipFirst": "0",
+        },
+    }]))
+    assert _claim_tuples(fir) == {
+        (10, 2, None, 13), (10, 7, None, 0), (10, 8, None, 1),
+        (10, 9, None, 0), (10, 10, None, 2), (10, 11, None, 1017),
+        (10, 12, None, 0),
     }
 
 

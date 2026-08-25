@@ -166,6 +166,8 @@ class FDRADesign:
         values = decision.binds
         memory_id = values["memoryId"]
         size = values["memorySizeBytes"]
+        if values["affineDepth"] != 1:
+            raise FabricError("affineDepth marker must be 1")
         offset = values["memoryOffsetBytes"]
         start_offset = values["memoryStartOffsetBytes"]
         # The app compiler emits this phase separately as LSstart - host offset.
@@ -190,15 +192,19 @@ class FDRADesign:
         iob_id = native["iob"]
         if start_offset % data_bytes:
             raise FabricError("memoryStartOffsetBytes must be aligned to the ADG data width")
-        for level in range(native["levels"]):
-            stride = values[f"stride{level}Bytes"]
-            trip = values[f"trip{level}"]
-            if stride % data_bytes:
-                raise FabricError(
-                    f"stride{level}Bytes must be aligned to the ADG data width"
-                )
-            if trip < 0:
-                raise FabricError(f"trip{level} must be nonnegative")
+        for level in range(native["max_levels"]):
+            if level < native["active_levels"]:
+                stride = values[f"stride{level}Bytes"]
+                trip = values[f"trip{level}"]
+                if stride % data_bytes:
+                    raise FabricError(
+                        f"stride{level}Bytes must be aligned to the ADG data width"
+                    )
+                if trip < 0:
+                    raise FabricError(f"trip{level} must be nonnegative")
+            else:
+                stride = 0
+                trip = 0
             claims.add(iob_id, cfg[f"Stride{level}"], stride // data_bytes)
             claims.add(iob_id, cfg[f"Cycles{level}"], trip)
         relative_bank = native["bank"] - min(native["banks"])

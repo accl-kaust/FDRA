@@ -50,6 +50,13 @@ are explicit `node_parameter` binds:
 - accumulator: `accInit`, `accInterval`, `accCycles`, `accRepeats`,
   `accSkipFirst`.
 
+Immediate ALU variants identify the literal operand through `immediates`.
+Memory templates expose each active affine depth from one through the IOB
+maximum using the exact one-hot `affineDepthN` node parameter; lowering validates
+the marker and writes zero stride/trip defaults for every inactive native level.
+`accCycles` precedes `accInterval` in FDRA `acc_params`; `accSkipFirst` is the
+native inverse of source `acc_first`.
+
 Every mapping decision carries its stable DFG `node`; memory transfer records
 preserve that identity through target lowering.
 
