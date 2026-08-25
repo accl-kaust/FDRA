@@ -98,10 +98,16 @@ class ADGModel:
     def _instances(self):
         nodes = {}
         iobs = {}
+        saw_boundary = False
         for index, raw in enumerate(array_value(self.adg.get("instances"), "ADG.instances")):
             where = f"ADG.instances[{index}]"
             entry = object_value(raw, where)
             node_id = int_value(entry.get("id"), f"{where}.id", 0)
+            if entry.get("type") == "This":
+                if saw_boundary or entry != {"id": 0, "type": "This"}:
+                    raise FabricError("ADG top boundary must be the unique bare This instance 0")
+                saw_boundary = True
+                continue
             module_id = int_value(entry.get("module_id"), f"{where}.module_id", 0)
             if node_id in nodes:
                 raise FabricError(f"duplicate ADG instance id {node_id}")
@@ -115,6 +121,8 @@ class ADGModel:
                 if iob_index in iobs:
                     raise FabricError(f"duplicate IOB index {iob_index}")
                 iobs[iob_index] = node_id
+        if not saw_boundary:
+            raise FabricError("ADG instances omit the required bare This boundary")
         return nodes, iobs
 
     @staticmethod
@@ -290,7 +298,6 @@ class FabricComposer:
                         [(p, 0) for p in pins], [("out0", operation["latency"])],
                         [use("alu")],
                         binds=[{"name": bind, "source": "node_literal"}],
-                        immediates=[{"input": f"op{operand}", "bind": bind}],
                     ))
                     runtime[immediate] = RuntimeTemplate(frozenset((bind,)), "gpe_immediate", {
                         "alu": alu, "opcode": operation["OPC"], "const": constants[0],
@@ -548,13 +555,15 @@ class FabricComposer:
                           "x": instance.get("x", 0), "y": instance.get("y", 0)},
             })
             runtime[instance_id] = owner
+        top_nets = {}
         for src, src_type, src_port, dst, dst_type, dst_port in self.m.top_connections:
             if src not in self.m.nodes or dst not in self.m.nodes:
                 raise FabricError(f"top-level connection names unknown ADG node {src}->{dst}")
             if self.m.nodes[src]["type"] != src_type or self.m.nodes[dst]["type"] != dst_type:
                 raise FabricError(f"top-level connection {src}->{dst} type mismatch")
-            nets.append({"w": self.m.width,
-                         "pins": [f"adg.{src}.out{src_port}", f"adg.{dst}.in{dst_port}"]})
+            source_pin = f"adg.{src}.out{src_port}"
+            top_nets.setdefault(source_pin, [source_pin]).append(f"adg.{dst}.in{dst_port}")
+        nets.extend({"w": self.m.width, "pins": pins} for pins in top_nets.values())
         for bank, type_id, wire, owner, iobs in self.banks(iob_banks):
             if type_id in types and types[type_id] != wire:
                 raise FabricError(f"bank type id {type_id} is not structural")

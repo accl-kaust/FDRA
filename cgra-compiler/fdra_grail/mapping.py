@@ -39,10 +39,6 @@ class MappingDecision:
     time: int
     binds: Mapping[str, int] = field(default_factory=dict)
 
-    @property
-    def key(self):
-        return f"{self.node}|{self.instance}|{self.template}|{self.time}"
-
 
 @dataclass(frozen=True)
 class MappingIO:

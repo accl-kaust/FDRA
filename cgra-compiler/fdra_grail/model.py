@@ -133,18 +133,18 @@ class ClaimSet:
 
     def __init__(self):
         self._values = {}
+        self._modes = {}
 
     def add(self, instance, config_id, value, lane=None):
         key = (instance, config_id, lane)
-        full = (instance, config_id, None)
-        overlaps = (
-            [item for item in self._values if item[:2] == key[:2] and item[2] is not None]
-            if lane is None else ([full] if full in self._values else [])
-        )
-        if overlaps:
+        field = (instance, config_id)
+        mode = "full" if lane is None else "lanes"
+        previous_mode = self._modes.get(field)
+        if previous_mode is not None and previous_mode != mode:
             raise FabricError(
                 f"conflicting native field claims for ADG {instance} config {config_id}"
             )
+        self._modes[field] = mode
         previous = self._values.get(key)
         if previous is not None and previous != value:
             suffix = "" if lane is None else f" lane {lane}"

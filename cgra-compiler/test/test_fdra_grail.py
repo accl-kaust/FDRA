@@ -143,8 +143,12 @@ def _adg():
              "cfg_blk_index": 4, "max_delay": 3},
             {"id": 20, "type": "IOB", "module_id": 2, "x": 0, "y": 1,
              "cfg_blk_index": 7, "max_delay": 3, "iob_index": 0},
+            {"id": 0, "type": "This"},
         ],
-        "connections": {"0": [20, "IOB", 0, 10, "GPE", 0]},
+        "connections": {
+            "0": [20, "IOB", 0, 10, "GPE", 0],
+            "1": [20, "IOB", 0, 10, "GPE", 1],
+        },
     }
 
 
@@ -201,6 +205,7 @@ def test_arithmetic_routes_lower_to_native_operation_mux_and_rdu_fields(tmp_path
     assert literal_template["binds"] == [
         {"name": "constValue", "source": "node_literal"},
     ]
+    assert "immediates" not in literal_template
 
     package = _mapping(design, [
         {"instance": "adg.10", "template": "route/op0/in0/d2", "time": 0},
@@ -230,7 +235,7 @@ def test_affine_load_preserves_words_trips_direction_sharing_and_host_transfer(t
     design = _write_design(tmp_path)
     memory_template = next(
         item
-        for fabric_type in design.fabric()["types"].values()
+        for fabric_type in design.fabric_document()["types"].values()
         for item in fabric_type["templates"]
         if item["id"] == "exec/LOAD/iob20"
     )
