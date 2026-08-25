@@ -31,6 +31,59 @@ Using the script run.sh
 Change the benchmark file path as you needed.
 The generated result files are in the same dirrectory as the benchmark.
 
+## Grail target backend
+
+`fdra_grail.FDRADesign` reads the generated `cgra_adg.json` and
+`operations.json` as the architecture authority. It emits the schedulable
+GPE/GIB/IOB and shared scratchpad-bank data plane as `cgra-fabric/1`, then
+strictly consumes `cgra-mapping/1`. Stable IDs name native ADG instances and
+native choices; configuration addresses and bit ranges never enter the fabric
+document.
+
+FDRA has one static configuration context. GPE operand routes declare mux and
+RDU-delay choices, GIB routes declare mux choices, and memory operations claim
+one of the IOB-accessible scratchpad banks. Accumulator and affine parameters
+are explicit `node_parameter` binds:
+
+- memory: `memoryId`, `memorySizeBytes`, `memoryOffsetBytes`,
+  `memoryStartOffsetBytes`, `strideNBytes`, `tripN`;
+- accumulator: `accInit`, `accInterval`, `accCycles`, `accRepeats`,
+  `accSkipFirst`.
+
+Every mapping decision carries its stable DFG `node`; memory transfer records
+preserve that identity through target lowering.
+
+All mapping bind values remain decimal strings. `memoryOffsetBytes` is the host
+buffer offset; `memoryStartOffsetBytes` is the app-compiler value
+`LSstart - memoryOffsetBytes` used for the native scratchpad base. They remain
+independent and neither is reconstructed from the affine pattern.
+`decision.time` and package `ii` supply native latency and interval timing.
+Deployment supplies only an opaque host buffer for each nonnegative `memoryId`:
+
+```json
+{"schema":"fdra-deployment/1","buffers":{"0":"input-A","1":"output-B"}}
+```
+
+Export, map with Grail, and lower through the shared native packet encoder:
+
+```sh
+python3 -m fdra_grail fabric \
+  --adg ../cgra-mg/src/main/resources/cgra_adg.json \
+  --operations ../cgra-mg/src/main/resources/operations.json \
+  --output cgra-fabric.json
+
+python3 -m fdra_grail program \
+  --adg ../cgra-mg/src/main/resources/cgra_adg.json \
+  --operations ../cgra-mg/src/main/resources/operations.json \
+  --mapping cgra-mapping.json --deployment deployment.json \
+  --packer build/fdra-native-packer --output native-program.json
+```
+
+The output `fdra-native-program/1` contains existing `CfgDataPacket` address/data
+words, host load/store records, and the IOB enable mask. The mapping fingerprint,
+context count, instance/template IDs, binds, native field overlaps, field widths,
+and generated-ADG hash are checked before packets are emitted.
+
 
 
 
