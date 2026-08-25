@@ -1,6 +1,7 @@
 #ifndef __ADG_NODE_H__
 #define __ADG_NODE_H__
 
+#include <cstdint>
 #include <iostream>
 #include <map>
 #include <vector>

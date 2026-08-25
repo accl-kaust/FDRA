@@ -334,77 +334,7 @@ void Configuration::getNodeCfgData(ADGNode* node, std::vector<CfgDataPacket>& cf
     if(cfgMap.empty()){
         return;
     }
-    ADG* adg = _mapping->getADG();
-    int cfgDataWidth = adg->cfgDataWidth();
-    int totalLen = cfgMap.rbegin()->first + cfgMap.rbegin()->second.len;
-    int num = (totalLen+31)/32;
-    std::vector<uint32_t> cfgDataVec(num, 0);
-    std::set<uint32_t> addrs;
-    for(auto& elem : cfgMap){ // std::map auto-sort keys
-        int lsb = elem.first;
-        int len = elem.second.len;
-        auto& data = elem.second.data;
-        // cache valid address
-        uint32_t targetAddr = lsb/cfgDataWidth;
-        int addrNum = (len + (lsb%cfgDataWidth) + cfgDataWidth - 1)/cfgDataWidth;
-        for(int i = 0; i < addrNum; i++){
-            addrs.emplace(targetAddr+i);
-        } 
-        // cache data from 0 to MSB   
-        int targetIdx = lsb/32;
-        int offset = lsb%32;
-        uint64_t tmpData = data[0];
-        int dataIdx = 0;
-        int dataLenLeft = 32;
-        while(len > 0){
-            if(len <= 32 - offset){
-                len = 0;
-                cfgDataVec[targetIdx] |= (tmpData << offset);
-            }else{                          
-                dataLenLeft -= 32 - offset; 
-                cfgDataVec[targetIdx] |= (tmpData << offset);                
-                targetIdx++;
-                dataIdx++;
-                tmpData >>= 32 - offset;
-                if(dataIdx < data.size()){
-                    tmpData |= data[dataIdx] << dataLenLeft;
-                    dataLenLeft += 32;
-                }
-                len -= 32 - offset;
-                offset = 0;
-            }
-        }
-    }
-    // construct CfgDataPacket
-    int cfgBlkOffset = adg->cfgBlkOffset();
-    int cfgBlkIdx = node->cfgBlkIdx();
-    // int x = node->x();
-    uint32_t highAddr = uint32_t(cfgBlkIdx << cfgBlkOffset);
-    int n;
-    int mask;
-    if(cfgDataWidth >= 32){
-        assert(cfgDataWidth%32 == 0);
-        n = cfgDataWidth/32;
-    }else{
-        assert(32%cfgDataWidth == 0);
-        n = 32/cfgDataWidth;
-        mask = (1 << cfgDataWidth) - 1;
-    }
-    for(auto addr : addrs){
-        CfgDataPacket cdp(highAddr|addr);
-        if(cfgDataWidth >= 32){
-            int size = cfgDataVec.size();
-            for(int i = 0; i < n; i++){
-                int idx = addr*n+i;
-                uint32_t data = (idx < size)? cfgDataVec[idx] : 0;
-                cdp.data.push_back(data);
-            }
-        }else{
-            uint32_t data = (cfgDataVec[addr/n] >> ((addr%n)*cfgDataWidth)) & mask;
-            cdp.data.push_back(data);
-        }
-        cfg.push_back(cdp);
-    }
+    NativeEncoder::packNode(_mapping->getADG(), node, cfgMap, cfg);
 }
 
 
